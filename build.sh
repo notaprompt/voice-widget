@@ -39,6 +39,13 @@ fi
 echo ":: signing (ad-hoc)"
 codesign --force --deep -s - "$APP"
 
-echo ":: done → $APP"
-echo "   run: open \"$APP\""
+echo ":: packaging"
+rm -f VoiceWidget.zip
+ditto -c -k --sequesterRsrc --keepParent "$APP" VoiceWidget.zip
+ZIP_SIZE=$(du -h VoiceWidget.zip | cut -f1 | xargs)
+
+echo ":: done"
+echo "   app:     $APP"
+echo "   zip:     VoiceWidget.zip ($ZIP_SIZE)"
+echo "   run:     open \"$APP\""
 echo "   install: cp -r \"$APP\" ~/Applications/"
