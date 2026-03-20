@@ -2,8 +2,8 @@
 
 /*
  * Voice Widget — On-device transcription. Zero bloat.
- * Punk ear floats on your desktop. Click to record. Click to stop.
- * Text appears. Copy it. Ear comes back.
+ * Zipped lips float on your desktop. Click to unzip. Speak.
+ * Ear listens. Lips speak your words back. Auto-copied.
  * Whisper. Local only. Audio never saved. Sovereign.
  */
 
@@ -13,302 +13,108 @@ import AVFoundation
 // ── Paths ───────────────────────────────────────────────────────
 
 let bundle = Bundle.main
-let WHISPER_CLI = bundle.path(forResource: "whisper-cli", ofType: nil)
-    ?? "/opt/homebrew/Cellar/whisper-cpp/1.8.4/bin/whisper-cli"
+// Use homebrew whisper-cli directly — bundled copy has broken @rpath for libwhisper
+let WHISPER_CLI = "/opt/homebrew/bin/whisper-cli"
 let WHISPER_MODEL = bundle.path(forResource: "ggml-base.en", ofType: "bin")
     ?? NSString("~/.local/share/whisper-models/ggml-base.en.bin").expandingTildeInPath
 
 // ── Colors ──────────────────────────────────────────────────────
 
-let earYellow  = NSColor(red: 1.0,  green: 0.85, blue: 0.1,  alpha: 1)    // bright punk yellow
-let earOutline = NSColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1)    // near-black
-let brassGold  = NSColor(red: 0.72, green: 0.58, blue: 0.2,  alpha: 1)    // brass zipper
-let brassDark  = NSColor(red: 0.5,  green: 0.38, blue: 0.12, alpha: 1)    // brass shadow
-let punkPink   = NSColor(red: 0.95, green: 0.2,  blue: 0.45, alpha: 1)    // earring accent
+let earYellow  = NSColor(red: 1.0,  green: 0.85, blue: 0.1,  alpha: 1)    // pulse ring
+let brassGold  = NSColor(red: 0.72, green: 0.58, blue: 0.2,  alpha: 1)    // confirm flash
+let punkPink   = NSColor(red: 0.95, green: 0.2,  blue: 0.45, alpha: 1)    // timer warning
 let funYellow  = NSColor(red: 1.0,  green: 0.92, blue: 0.3,  alpha: 0.08) // text bg tint
 
-// ── Punk Ear Icon ───────────────────────────────────────────────
+// ── Lip Icon Loading ────────────────────────────────────────────
 
-func drawPunkEar(size: CGFloat, recording: Bool = false) -> NSImage {
-    let img = NSImage(size: NSSize(width: size, height: size))
-    img.lockFocus()
-    let s = size
+/// Load the hand-drawn lips PNG from bundle or fallback path
+func loadLipsImage() -> NSImage {
+    if let path = Bundle.main.path(forResource: "lips", ofType: "png"),
+       let img = NSImage(contentsOfFile: path) { return img }
+    if let img = NSImage(contentsOfFile: NSString("~/repos/voice-widget/lips.png").expandingTildeInPath) { return img }
+    // Fallback: empty image (shouldn't happen)
+    return NSImage(size: NSSize(width: 128, height: 128))
+}
 
-    // ── Outer ear shape — bold cartoon ──
-    let ear = NSBezierPath()
-    ear.move(to: NSPoint(x: s * 0.52, y: s * 0.04))
-    ear.curve(to: NSPoint(x: s * 0.12, y: s * 0.32),
-              controlPoint1: NSPoint(x: s * 0.28, y: s * 0.02),
-              controlPoint2: NSPoint(x: s * 0.1,  y: s * 0.14))
-    ear.curve(to: NSPoint(x: s * 0.08, y: s * 0.68),
-              controlPoint1: NSPoint(x: s * 0.12, y: s * 0.46),
-              controlPoint2: NSPoint(x: s * 0.04, y: s * 0.56))
-    ear.curve(to: NSPoint(x: s * 0.35, y: s * 0.94),
-              controlPoint1: NSPoint(x: s * 0.12, y: s * 0.82),
-              controlPoint2: NSPoint(x: s * 0.22, y: s * 0.92))
-    ear.curve(to: NSPoint(x: s * 0.62, y: s * 0.85),
-              controlPoint1: NSPoint(x: s * 0.46, y: s * 0.96),
-              controlPoint2: NSPoint(x: s * 0.58, y: s * 0.93))
-    ear.curve(to: NSPoint(x: s * 0.7,  y: s * 0.7),
-              controlPoint1: NSPoint(x: s * 0.66, y: s * 0.8),
-              controlPoint2: NSPoint(x: s * 0.72, y: s * 0.76))
-    ear.curve(to: NSPoint(x: s * 0.55, y: s * 0.52),
-              controlPoint1: NSPoint(x: s * 0.68, y: s * 0.62),
-              controlPoint2: NSPoint(x: s * 0.6,  y: s * 0.56))
-    ear.curve(to: NSPoint(x: s * 0.5,  y: s * 0.42),
-              controlPoint1: NSPoint(x: s * 0.5,  y: s * 0.48),
-              controlPoint2: NSPoint(x: s * 0.46, y: s * 0.45))
-    ear.curve(to: NSPoint(x: s * 0.62, y: s * 0.28),
-              controlPoint1: NSPoint(x: s * 0.54, y: s * 0.38),
-              controlPoint2: NSPoint(x: s * 0.6,  y: s * 0.33))
-    ear.curve(to: NSPoint(x: s * 0.52, y: s * 0.04),
-              controlPoint1: NSPoint(x: s * 0.68, y: s * 0.18),
-              controlPoint2: NSPoint(x: s * 0.66, y: s * 0.08))
-    ear.close()
+/// Tint an image with a color overlay (multiply-style)
+func tintImage(_ image: NSImage, color: NSColor, alpha: CGFloat = 1.0) -> NSImage {
+    let result = NSImage(size: image.size)
+    result.lockFocus()
+    image.draw(in: NSRect(origin: .zero, size: image.size),
+               from: .zero, operation: .sourceOver, fraction: alpha)
+    color.withAlphaComponent(0.5).set()
+    NSRect(origin: .zero, size: image.size).fill(using: .sourceAtop)
+    result.unlockFocus()
+    return result
+}
 
-    // Fill
-    (recording ? punkPink : earYellow).setFill()
-    ear.fill()
+/// Load the spray paint X overlay
+func loadXOverlay() -> NSImage {
+    if let path = Bundle.main.path(forResource: "x_overlay", ofType: "png"),
+       let img = NSImage(contentsOfFile: path) { return img }
+    if let img = NSImage(contentsOfFile: NSString("~/repos/voice-widget/x_overlay.png").expandingTildeInPath) { return img }
+    return NSImage(size: NSSize(width: 128, height: 128))
+}
 
-    // Bold black outline
-    earOutline.setStroke()
-    ear.lineWidth = s * 0.04
-    ear.lineJoinStyle = .round
-    ear.stroke()
+let xOverlay = loadXOverlay()
 
-    // ── Inner ear ridges — cartoon detail lines ──
-    let ridge1 = NSBezierPath()
-    ridge1.move(to: NSPoint(x: s * 0.22, y: s * 0.38))
-    ridge1.curve(to: NSPoint(x: s * 0.2,  y: s * 0.65),
-                 controlPoint1: NSPoint(x: s * 0.18, y: s * 0.48),
-                 controlPoint2: NSPoint(x: s * 0.15, y: s * 0.58))
-    ridge1.curve(to: NSPoint(x: s * 0.38, y: s * 0.8),
-                 controlPoint1: NSPoint(x: s * 0.24, y: s * 0.72),
-                 controlPoint2: NSPoint(x: s * 0.3,  y: s * 0.78))
-    earOutline.setStroke()
-    ridge1.lineWidth = s * 0.025
-    ridge1.lineCapStyle = .round
-    ridge1.stroke()
+/// Composite spray paint X over lips — zipProgress controls opacity/scale
+func addXToImage(_ image: NSImage, zipProgress: CGFloat) -> NSImage {
+    let result = NSImage(size: image.size)
+    result.lockFocus()
+    image.draw(in: NSRect(origin: .zero, size: image.size))
 
-    // Inner canal
-    let canal = NSBezierPath()
-    canal.move(to: NSPoint(x: s * 0.36, y: s * 0.48))
-    canal.curve(to: NSPoint(x: s * 0.32, y: s * 0.62),
-                controlPoint1: NSPoint(x: s * 0.3,  y: s * 0.52),
-                controlPoint2: NSPoint(x: s * 0.28, y: s * 0.58))
-    canal.curve(to: NSPoint(x: s * 0.48, y: s * 0.7),
-                controlPoint1: NSPoint(x: s * 0.36, y: s * 0.66),
-                controlPoint2: NSPoint(x: s * 0.42, y: s * 0.7))
-    canal.curve(to: NSPoint(x: s * 0.52, y: s * 0.56),
-                controlPoint1: NSPoint(x: s * 0.54, y: s * 0.68),
-                controlPoint2: NSPoint(x: s * 0.56, y: s * 0.6))
-    canal.close()
-    earOutline.withAlphaComponent(0.3).setFill()
-    canal.fill()
-    earOutline.setStroke()
-    canal.lineWidth = s * 0.02
-    canal.stroke()
-
-    // ── Earlobe detail ──
-    let lobe = NSBezierPath()
-    lobe.move(to: NSPoint(x: s * 0.42, y: s * 0.12))
-    lobe.curve(to: NSPoint(x: s * 0.35, y: s * 0.2),
-               controlPoint1: NSPoint(x: s * 0.36, y: s * 0.12),
-               controlPoint2: NSPoint(x: s * 0.32, y: s * 0.16))
-    earOutline.setStroke()
-    lobe.lineWidth = s * 0.02
-    lobe.lineCapStyle = .round
-    lobe.stroke()
-
-    // ── Safety pin earring — punk ──
-    let pinX = s * 0.38
-    let pinY = s * 0.06
-
-    // Pin loop
-    let pin = NSBezierPath()
-    pin.move(to: NSPoint(x: pinX, y: pinY + s * 0.12))
-    pin.curve(to: NSPoint(x: pinX - s * 0.06, y: pinY + s * 0.06),
-              controlPoint1: NSPoint(x: pinX - s * 0.08, y: pinY + s * 0.12),
-              controlPoint2: NSPoint(x: pinX - s * 0.08, y: pinY + s * 0.08))
-    pin.line(to: NSPoint(x: pinX + s * 0.06, y: pinY - s * 0.06))
-    pin.line(to: NSPoint(x: pinX + s * 0.06, y: pinY + s * 0.02))
-    pin.line(to: NSPoint(x: pinX, y: pinY + s * 0.12))
-
-    NSColor.white.withAlphaComponent(0.9).setStroke()
-    pin.lineWidth = s * 0.02
-    pin.lineCapStyle = .round
-    pin.stroke()
-
-    // ── Brass zipper across lower ear — KISS style ──
-    let zipY = s * 0.28
-    let zipL = s * 0.2
-    let zipR = s * 0.58
-
-    // Zipper tape (two parallel lines)
-    let tape1 = NSBezierPath()
-    tape1.move(to: NSPoint(x: zipL, y: zipY + s * 0.015))
-    tape1.line(to: NSPoint(x: zipR, y: zipY + s * 0.015))
-    tape1.lineWidth = s * 0.025
-    brassDark.setStroke()
-    tape1.stroke()
-
-    let tape2 = NSBezierPath()
-    tape2.move(to: NSPoint(x: zipL, y: zipY - s * 0.015))
-    tape2.line(to: NSPoint(x: zipR, y: zipY - s * 0.015))
-    tape2.lineWidth = s * 0.025
-    brassDark.setStroke()
-    tape2.stroke()
-
-    // Center seam
-    let seam = NSBezierPath()
-    seam.move(to: NSPoint(x: zipL, y: zipY))
-    seam.line(to: NSPoint(x: zipR, y: zipY))
-    seam.lineWidth = s * 0.01
-    earOutline.setStroke()
-    seam.stroke()
-
-    // Interlocking teeth — alternating up/down brass
-    let teeth = 8
-    let sp = (zipR - zipL) / CGFloat(teeth + 1)
-    for i in 1...teeth {
-        let tx = zipL + sp * CGFloat(i)
-        let up = i % 2 == 0
-        let tooth = NSBezierPath()
-        let tH = s * 0.035
-        if up {
-            tooth.move(to: NSPoint(x: tx - s * 0.012, y: zipY))
-            tooth.line(to: NSPoint(x: tx, y: zipY + tH))
-            tooth.line(to: NSPoint(x: tx + s * 0.012, y: zipY))
-        } else {
-            tooth.move(to: NSPoint(x: tx - s * 0.012, y: zipY))
-            tooth.line(to: NSPoint(x: tx, y: zipY - tH))
-            tooth.line(to: NSPoint(x: tx + s * 0.012, y: zipY))
-        }
-        tooth.close()
-        brassGold.setFill()
-        tooth.fill()
-        earOutline.withAlphaComponent(0.5).setStroke()
-        tooth.lineWidth = s * 0.008
-        tooth.stroke()
+    let zp = max(0, min(1, zipProgress))
+    if zp > 0.05 {
+        let w = image.size.width
+        let h = image.size.height
+        // Center the X over the mouth area, scale with progress
+        let xSize = w * 0.7 * zp
+        let xH = xSize * (CGFloat(xOverlay.size.height) / CGFloat(xOverlay.size.width))
+        let xX = (w - xSize) / 2
+        let xY = (h - xH) / 2 - h * 0.05  // slightly below center (mouth area)
+        xOverlay.draw(in: NSRect(x: xX, y: xY, width: xSize, height: xH),
+                      from: .zero, operation: .sourceOver, fraction: min(1.0, zp * 1.2))
     }
 
-    // Zipper pull — brass rectangle dangling off right end
-    let pullW = s * 0.07
-    let pullH = s * 0.1
-    let pullRect = NSRect(x: zipR - s * 0.01, y: zipY - pullH / 2, width: pullW, height: pullH)
-    let pull = NSBezierPath(roundedRect: pullRect, xRadius: s * 0.015, yRadius: s * 0.015)
-    brassGold.setFill()
-    pull.fill()
-    earOutline.setStroke()
-    pull.lineWidth = s * 0.02
-    pull.stroke()
-
-    // Pull hole
-    let holeRect = NSRect(x: zipR + s * 0.005, y: zipY - s * 0.02, width: s * 0.03, height: s * 0.04)
-    let hole = NSBezierPath(ovalIn: holeRect)
-    earOutline.withAlphaComponent(0.4).setFill()
-    hole.fill()
-
-    img.unlockFocus()
-    return img
+    result.unlockFocus()
+    return result
 }
 
-// ── Punk Lips Icon (done state — mouth speaks what ear heard) ───
+// ── Ear Icon Loading ────────────────────────────────────────────
 
-func drawPunkLips(size: CGFloat) -> NSImage {
-    let img = NSImage(size: NSSize(width: size, height: size))
-    img.lockFocus()
-    let s = size
-
-    // Upper lip
-    let upper = NSBezierPath()
-    upper.move(to: NSPoint(x: s * 0.1,  y: s * 0.48))
-    upper.curve(to: NSPoint(x: s * 0.35, y: s * 0.72),
-                controlPoint1: NSPoint(x: s * 0.12, y: s * 0.62),
-                controlPoint2: NSPoint(x: s * 0.22, y: s * 0.72))
-    // Cupid's bow
-    upper.curve(to: NSPoint(x: s * 0.5,  y: s * 0.65),
-                controlPoint1: NSPoint(x: s * 0.42, y: s * 0.72),
-                controlPoint2: NSPoint(x: s * 0.48, y: s * 0.66))
-    upper.curve(to: NSPoint(x: s * 0.65, y: s * 0.72),
-                controlPoint1: NSPoint(x: s * 0.52, y: s * 0.66),
-                controlPoint2: NSPoint(x: s * 0.58, y: s * 0.72))
-    upper.curve(to: NSPoint(x: s * 0.9,  y: s * 0.48),
-                controlPoint1: NSPoint(x: s * 0.78, y: s * 0.72),
-                controlPoint2: NSPoint(x: s * 0.88, y: s * 0.62))
-    // Mouth line
-    upper.curve(to: NSPoint(x: s * 0.5,  y: s * 0.46),
-                controlPoint1: NSPoint(x: s * 0.78, y: s * 0.5),
-                controlPoint2: NSPoint(x: s * 0.65, y: s * 0.48))
-    upper.curve(to: NSPoint(x: s * 0.1,  y: s * 0.48),
-                controlPoint1: NSPoint(x: s * 0.35, y: s * 0.48),
-                controlPoint2: NSPoint(x: s * 0.22, y: s * 0.5))
-    upper.close()
-    punkPink.setFill()
-    upper.fill()
-    earOutline.setStroke()
-    upper.lineWidth = s * 0.035
-    upper.lineJoinStyle = .round
-    upper.stroke()
-
-    // Lower lip
-    let lower = NSBezierPath()
-    lower.move(to: NSPoint(x: s * 0.1,  y: s * 0.48))
-    lower.curve(to: NSPoint(x: s * 0.5,  y: s * 0.46),
-                controlPoint1: NSPoint(x: s * 0.22, y: s * 0.5),
-                controlPoint2: NSPoint(x: s * 0.35, y: s * 0.48))
-    lower.curve(to: NSPoint(x: s * 0.9,  y: s * 0.48),
-                controlPoint1: NSPoint(x: s * 0.65, y: s * 0.48),
-                controlPoint2: NSPoint(x: s * 0.78, y: s * 0.5))
-    lower.curve(to: NSPoint(x: s * 0.65, y: s * 0.28),
-                controlPoint1: NSPoint(x: s * 0.88, y: s * 0.36),
-                controlPoint2: NSPoint(x: s * 0.78, y: s * 0.26))
-    lower.curve(to: NSPoint(x: s * 0.5,  y: s * 0.3),
-                controlPoint1: NSPoint(x: s * 0.58, y: s * 0.29),
-                controlPoint2: NSPoint(x: s * 0.54, y: s * 0.3))
-    lower.curve(to: NSPoint(x: s * 0.35, y: s * 0.28),
-                controlPoint1: NSPoint(x: s * 0.46, y: s * 0.3),
-                controlPoint2: NSPoint(x: s * 0.42, y: s * 0.29))
-    lower.curve(to: NSPoint(x: s * 0.1,  y: s * 0.48),
-                controlPoint1: NSPoint(x: s * 0.22, y: s * 0.26),
-                controlPoint2: NSPoint(x: s * 0.12, y: s * 0.36))
-    lower.close()
-    // Slightly darker pink for lower
-    NSColor(red: 0.85, green: 0.15, blue: 0.38, alpha: 1).setFill()
-    lower.fill()
-    earOutline.setStroke()
-    lower.lineWidth = s * 0.035
-    lower.lineJoinStyle = .round
-    lower.stroke()
-
-    // Lip shine — highlight on upper lip
-    let shine = NSBezierPath()
-    shine.move(to: NSPoint(x: s * 0.3,  y: s * 0.62))
-    shine.curve(to: NSPoint(x: s * 0.45, y: s * 0.66),
-                controlPoint1: NSPoint(x: s * 0.35, y: s * 0.65),
-                controlPoint2: NSPoint(x: s * 0.4,  y: s * 0.67))
-    shine.lineWidth = s * 0.02
-    shine.lineCapStyle = .round
-    NSColor.white.withAlphaComponent(0.35).setStroke()
-    shine.stroke()
-
-    // Lip ring piercing — left side
-    let ringX = s * 0.22
-    let ringY = s * 0.42
-    let ringR = s * 0.04
-    let piercing = NSBezierPath(ovalIn: NSRect(x: ringX - ringR, y: ringY - ringR, width: ringR * 2, height: ringR * 2))
-    NSColor(red: 0.75, green: 0.75, blue: 0.78, alpha: 1).setStroke() // silver
-    piercing.lineWidth = s * 0.02
-    piercing.stroke()
-    // Ball on ring
-    let ballSz = s * 0.025
-    let ball = NSBezierPath(ovalIn: NSRect(x: ringX - ballSz, y: ringY - ringR - ballSz, width: ballSz * 2, height: ballSz * 2))
-    NSColor(red: 0.75, green: 0.75, blue: 0.78, alpha: 1).setFill()
-    ball.fill()
-
-    img.unlockFocus()
-    return img
+func loadEarImage() -> NSImage {
+    if let path = Bundle.main.path(forResource: "ear", ofType: "png"),
+       let img = NSImage(contentsOfFile: path) { return img }
+    if let img = NSImage(contentsOfFile: NSString("~/repos/voice-widget/ear.png").expandingTildeInPath) { return img }
+    return NSImage(size: NSSize(width: 128, height: 128))
 }
+
+/// Colorize the ear: tint lines to mint green, gold piercings
+func colorizeEar(_ lineArt: NSImage) -> NSImage {
+    let result = NSImage(size: lineArt.size)
+    result.lockFocus()
+    let rect = NSRect(origin: .zero, size: lineArt.size)
+
+    // Draw line art at full strength
+    lineArt.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+
+    // Tint all lines mint green (sourceAtop only affects non-transparent pixels)
+    NSColor(red: 0.3, green: 0.85, blue: 0.6, alpha: 1.0).set()
+    rect.fill(using: .sourceAtop)
+
+    result.unlockFocus()
+    return result
+}
+
+// Cached lip images — built once at launch
+let lipsBase = loadLipsImage()
+let lipsOpen = lipsBase
+let lipsMuted = tintImage(lipsBase, color: NSColor(red: 0.4, green: 0.25, blue: 0.3, alpha: 1), alpha: 0.7)
+
+// Cached ear image — colorized once at launch
+let earBase = loadEarImage()
+let earColored = colorizeEar(earBase)
 
 // ── Grain Layer ─────────────────────────────────────────────────
 
@@ -364,11 +170,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var view: PillView!
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        // Preflight mic permission
         AVCaptureDevice.requestAccess(for: .audio) { _ in }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let b = statusItem.button {
-            let icon = drawPunkEar(size: 18)
+            // Scale ear line art to menu bar size
+            let icon = NSImage(size: NSSize(width: 18, height: 18))
+            icon.lockFocus()
+            // Ear is taller than wide — fit to height, center horizontally
+            let aspect = earBase.size.width / earBase.size.height
+            let drawH: CGFloat = 16
+            let drawW = drawH * aspect
+            let drawX = (18 - drawW) / 2
+            earBase.draw(in: NSRect(x: drawX, y: 1, width: drawW, height: drawH))
+            icon.unlockFocus()
             icon.isTemplate = true
             b.image = icon
             b.action = #selector(toggle)
@@ -389,18 +205,35 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             )
         }
         window.makeKeyAndOrderFront(nil)
+
     }
 
     @objc func toggle() {
         if NSApp.currentEvent?.type == .rightMouseUp {
             let m = NSMenu()
-            m.addItem(NSMenuItem(title: "Quit", action: #selector(NSApp.terminate), keyEquivalent: "q"))
+            m.addItem(NSMenuItem(title: "Show / Hide", action: #selector(toggleWindow), keyEquivalent: ""))
+            m.addItem(NSMenuItem.separator())
+            m.addItem(NSMenuItem(title: "Restart", action: #selector(doRestart), keyEquivalent: "r"))
+            m.addItem(NSMenuItem(title: "Force Quit", action: #selector(NSApp.terminate), keyEquivalent: "q"))
             statusItem.menu = m
             statusItem.button?.performClick(nil)
             DispatchQueue.main.async { self.statusItem.menu = nil }
             return
         }
+        toggleWindow()
+    }
+
+    @objc func toggleWindow() {
         window.isVisible ? window.orderOut(nil) : window.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func doRestart() {
+        let url = Bundle.main.bundleURL
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        task.arguments = [url.path]
+        try? task.run()
+        NSApp.terminate(nil)
     }
 }
 
@@ -408,11 +241,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
 class PillView: NSView {
 
-    enum Mode { case idle, recording, done }
+    enum Mode { case idle, recording, transcribing, result, empty, error }
     private(set) var mode: Mode = .idle
-    private var transcribing = false
 
-    // Background layers (hidden in idle — just the ear)
+    // Background layers
     private var vibrancy: NSVisualEffectView!
     private var tintLayer: CALayer!
     private var grain: GrainLayer!
@@ -430,32 +262,40 @@ class PillView: NSView {
     private var xBtn: NSView!
     private var xLabel: NSTextField!
     private var divider: CALayer!
+    private var statusLabel: NSTextField!
 
-    // Audio
-    private var engine = AVAudioEngine()
+    // Audio — fresh engine per session
+    private var activeEngine: AVAudioEngine?
     private var audioFile: AVAudioFile?
     private var tempURL: URL?
     private var recStart: Date?
     private var tick: Timer?
+    private var whisperProcess: Process?
+
+    // Timers
+    private var zipTimer: Timer?
+    private var autoDismiss: Timer?
+    private var editing = false
 
     // Geometry
-    private let S0 = NSSize(width: 40, height: 40)
-    private let S1 = NSSize(width: 130, height: 40)
-    private let S2 = NSSize(width: 280, height: 200)
+    private let S_IDLE       = NSSize(width: 48, height: 48)
+    private let S_RECORDING  = NSSize(width: 140, height: 44)
+    private let S_RESULT     = NSSize(width: 280, height: 200)
+    private let S_STATUS     = NSSize(width: 140, height: 44)
 
     var currentSize: NSSize {
         switch mode {
-        case .idle: return S0
-        case .recording: return S1
-        case .done: return S2
+        case .idle:                          return S_IDLE
+        case .recording, .transcribing:      return S_RECORDING
+        case .result:                        return S_RESULT
+        case .empty, .error:                 return S_STATUS
         }
     }
 
     override init(frame: NSRect) {
-        super.init(frame: NSRect(origin: .zero, size: NSSize(width: 40, height: 40)))
+        super.init(frame: NSRect(origin: .zero, size: NSSize(width: 48, height: 48)))
         wantsLayer = true
 
-        // Vibrancy — only visible in recording + done
         vibrancy = NSVisualEffectView()
         vibrancy.material = .hudWindow
         vibrancy.blendingMode = .behindWindow
@@ -483,26 +323,34 @@ class PillView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func setupUI() {
-        // The ear — the whole icon, no backing
+        // Icon — zipped lips when idle
         earIcon = NSImageView()
-        earIcon.image = drawPunkEar(size: 128)
+        earIcon.image = addXToImage(lipsMuted, zipProgress: 1.0)
         earIcon.imageScaling = .scaleProportionallyUpOrDown
         addSubview(earIcon)
 
-        // Ring pulse around ear during recording
+        // Ring pulse
         ring = CAShapeLayer()
         ring.fillColor = nil
-        ring.strokeColor = punkPink.cgColor
+        ring.strokeColor = earYellow.cgColor
         ring.lineWidth = 1.5
         ring.opacity = 0
         layer?.addSublayer(ring)
 
         // Timer
         timerLabel = NSTextField(labelWithString: "")
-        timerLabel.font = NSFont(name: "Copperplate", size: 10) ?? NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
-        timerLabel.textColor = NSColor.white.withAlphaComponent(0.45)
+        timerLabel.font = NSFont(name: "Copperplate", size: 11) ?? NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        timerLabel.textColor = NSColor.white.withAlphaComponent(0.65)
         timerLabel.alphaValue = 0
         addSubview(timerLabel)
+
+        // Status label (for empty/error states)
+        statusLabel = NSTextField(labelWithString: "")
+        statusLabel.font = NSFont(name: "Copperplate", size: 10) ?? NSFont.systemFont(ofSize: 10, weight: .medium)
+        statusLabel.textColor = NSColor.white.withAlphaComponent(0.5)
+        statusLabel.alphaValue = 0
+        statusLabel.alignment = .center
+        addSubview(statusLabel)
 
         // Divider
         divider = CALayer()
@@ -510,7 +358,7 @@ class PillView: NSView {
         divider.opacity = 0
         layer?.addSublayer(divider)
 
-        // Yellow-tinted text background
+        // Text bg
         textBg = CALayer()
         textBg.backgroundColor = funYellow.cgColor
         textBg.cornerRadius = 8
@@ -550,7 +398,7 @@ class PillView: NSView {
         ]
         scrollView.documentView = textView
 
-        // Copy pill — centered bottom
+        // Copy pill
         copyBtn = NSView()
         copyBtn.wantsLayer = true
         copyBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
@@ -596,8 +444,7 @@ class PillView: NSView {
         let sz = currentSize
         let dur = animate ? 0.25 : 0.0
         let isIdle = mode == .idle
-
-        // Window
+        // Window resize — anchor bottom-right
         if let w = self.window {
             let old = w.frame
             let anchor = NSPoint(x: old.maxX, y: old.minY)
@@ -614,14 +461,13 @@ class PillView: NSView {
         }
         setFrameSize(sz)
 
-        // Background — hidden in idle (just floating ear), visible otherwise
-        let r: CGFloat = isIdle ? sz.height / 2 : (mode == .done ? 14 : sz.height / 2)
+        // Background
+        let r: CGFloat = isIdle ? sz.height / 2 : (mode == .result ? 14 : sz.height / 2)
         vibrancy.frame = bounds
         tintLayer.frame = bounds
         grain.frame = bounds
         vibrancy.layer?.cornerRadius = r
         vibrancy.layer?.masksToBounds = true
-
         let path = CGPath(roundedRect: bounds, cornerWidth: r, cornerHeight: r, transform: nil)
         maskLayer.path = path
 
@@ -630,39 +476,65 @@ class PillView: NSView {
             vibrancy.animator().alphaValue = isIdle ? 0 : 1
         }
 
-        // Ear icon
-        let earSz: CGFloat = isIdle ? 38 : (mode == .recording ? 22 : 14)
-        let earX: CGFloat = isIdle ? (sz.width - earSz) / 2 : (mode == .recording ? 8 : 10)
-        let earY: CGFloat = isIdle ? (sz.height - earSz) / 2 : (mode == .recording ? (sz.height - earSz) / 2 : sz.height - earSz - 8)
+        // Icon sizing per state
+        let earSz: CGFloat
+        let earX: CGFloat
+        let earY: CGFloat
+
+        switch mode {
+        case .idle:
+            earSz = 44
+            earX = (sz.width - earSz) / 2
+            earY = (sz.height - earSz) / 2
+        case .recording, .transcribing:
+            earSz = 26
+            earX = 8
+            earY = (sz.height - earSz) / 2
+        case .result:
+            earSz = 16
+            earX = 10
+            earY = sz.height - earSz - 8
+        case .empty, .error:
+            earSz = 22
+            earX = 8
+            earY = (sz.height - earSz) / 2
+        }
         earIcon.frame = NSRect(x: earX, y: earY, width: earSz, height: earSz)
 
-        // Icon state — ear listens, lips speak
+        // Icon image per state
         switch mode {
-        case .idle:      earIcon.image = drawPunkEar(size: 128)
-        case .recording: earIcon.image = drawPunkEar(size: 128, recording: true)
-        case .done:      earIcon.image = drawPunkLips(size: 128)
+        case .idle:         earIcon.image = addXToImage(lipsMuted, zipProgress: 1.0)
+        case .recording:    earIcon.image = earColored
+        case .transcribing: earIcon.image = addXToImage(lipsMuted, zipProgress: 0.5)
+        case .result:       earIcon.image = lipsOpen
+        case .empty:        earIcon.image = addXToImage(lipsMuted, zipProgress: 1.0)
+        case .error:        earIcon.image = addXToImage(lipsMuted, zipProgress: 0.3)
         }
 
-        // Ring around ear
+        // Ring
         let rr = earIcon.frame.insetBy(dx: -3, dy: -3)
         ring.path = CGPath(ellipseIn: rr, transform: nil)
 
         // Timer
-        timerLabel.frame = NSRect(x: 36, y: (sz.height - 14) / 2, width: 70, height: 14)
+        timerLabel.frame = NSRect(x: 40, y: (sz.height - 14) / 2, width: 80, height: 14)
+
+        // Status label
+        statusLabel.frame = NSRect(x: 36, y: (sz.height - 14) / 2, width: sz.width - 44, height: 14)
 
         NSAnimationContext.runAnimationGroup { c in
             c.duration = dur
             timerLabel.animator().alphaValue = mode == .recording ? 1 : 0
-            ring.opacity = mode == .recording ? 1 : 0
-            scrollView.animator().alphaValue = mode == .done ? 1 : 0
-            copyBtn.animator().alphaValue = mode == .done ? 1 : 0
-            xBtn.animator().alphaValue = mode == .done ? 1 : 0
-            divider.opacity = mode == .done ? 1 : 0
-            textBg.opacity = mode == .done ? 1 : 0
+            ring.opacity = (mode == .recording || mode == .transcribing) ? 1 : 0
+            scrollView.animator().alphaValue = mode == .result ? 1 : 0
+            copyBtn.animator().alphaValue = mode == .result ? 1 : 0
+            xBtn.animator().alphaValue = mode == .result ? 1 : 0
+            divider.opacity = mode == .result ? 1 : 0
+            textBg.opacity = mode == .result ? 1 : 0
+            statusLabel.animator().alphaValue = (mode == .empty || mode == .error || mode == .transcribing) ? 1 : 0
         }
 
-        // Done layout
-        if mode == .done {
+        // Result layout
+        if mode == .result {
             let m: CGFloat = 12
             let copyH: CGFloat = 28
             let copyW: CGFloat = 80
@@ -679,22 +551,33 @@ class PillView: NSView {
 
             divider.frame = CGRect(x: m, y: textBot - 6, width: sz.width - m * 2, height: 0.5)
 
-            // Copy pill — centered
             let copyX = (sz.width - copyW) / 2
             let copyY = m
             copyBtn.frame = NSRect(x: copyX, y: copyY, width: copyW, height: copyH)
-            // Center label vertically — Copperplate sits low, nudge up
-            let labelH: CGFloat = 14
-            copyLabel.frame = NSRect(x: 0, y: (copyH - labelH) / 2, width: copyW, height: labelH)
+            copyLabel.sizeToFit()
+            let lblSz = copyLabel.frame.size
+            copyLabel.frame = NSRect(
+                x: (copyW - lblSz.width) / 2,
+                y: (copyH - lblSz.height) / 2 - 1, // nudge for Copperplate baseline
+                width: lblSz.width,
+                height: lblSz.height
+            )
         }
 
-        if mode == .recording { startPulse() } else { stopPulse() }
+        // Animations per state
+        switch mode {
+        case .recording:    startPulse()
+        case .transcribing: startVibrate()
+        default:            stopPulse(); stopVibrate()
+        }
     }
+
+    // ── Animations ──────────────────────────────────────────────
 
     private func startPulse() {
         guard ring.animation(forKey: "p") == nil else { return }
         let a = CABasicAnimation(keyPath: "opacity")
-        a.fromValue = 0.8; a.toValue = 0.1
+        a.fromValue = 0.8; a.toValue = 0.15
         a.duration = 0.8; a.autoreverses = true
         a.repeatCount = .infinity
         a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -703,16 +586,65 @@ class PillView: NSView {
 
     private func stopPulse() { ring.removeAnimation(forKey: "p") }
 
+    private func startVibrate() {
+        guard earIcon.layer?.animation(forKey: "vib") == nil else { return }
+        let a = CAKeyframeAnimation(keyPath: "transform.translation.x")
+        a.values = [0, -1.5, 1.5, -1, 1, -0.5, 0.5, 0]
+        a.duration = 0.4
+        a.repeatCount = .infinity
+        earIcon.layer?.add(a, forKey: "vib")
+        // Pulsing ring too
+        ring.strokeColor = NSColor.white.withAlphaComponent(0.2).cgColor
+        let rp = CABasicAnimation(keyPath: "opacity")
+        rp.fromValue = 0.5; rp.toValue = 0.1
+        rp.duration = 0.3; rp.autoreverses = true
+        rp.repeatCount = .infinity
+        ring.add(rp, forKey: "p")
+    }
+
+    private func stopVibrate() {
+        earIcon.layer?.removeAnimation(forKey: "vib")
+        ring.strokeColor = earYellow.cgColor
+    }
+
+    private func animateZip() {
+        var progress: CGFloat = 0
+        earIcon.image = addXToImage(lipsMuted, zipProgress: 0)
+        zipTimer?.invalidate()
+        zipTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] t in
+            guard let self else { t.invalidate(); return }
+            progress += 0.06
+            if progress >= 1.0 {
+                progress = 1.0
+                t.invalidate()
+                self.zipTimer = nil
+            }
+            self.earIcon.image = addXToImage(lipsMuted, zipProgress: progress)
+        }
+    }
+
+    private func flashConfirm() {
+        // Brief brass gold flash on the background
+        let flash = CALayer()
+        flash.frame = bounds
+        flash.backgroundColor = brassGold.withAlphaComponent(0.15).cgColor
+        flash.cornerRadius = vibrancy.layer?.cornerRadius ?? 14
+        layer?.addSublayer(flash)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            flash.removeFromSuperlayer()
+        }
+    }
+
     // ── Hover ───────────────────────────────────────────────────
 
     override func mouseEntered(with event: NSEvent) {
-        guard mode == .done else { return }
+        guard mode == .result else { return }
         copyBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
         copyLabel.attributedStringValue = styledCopy(copyLabel.stringValue, alpha: 0.85)
     }
 
     override func mouseExited(with event: NSEvent) {
-        guard mode == .done else { return }
+        guard mode == .result else { return }
         copyBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
         copyLabel.attributedStringValue = styledCopy(copyLabel.stringValue, alpha: 0.55)
     }
@@ -720,27 +652,59 @@ class PillView: NSView {
     // ── Click ───────────────────────────────────────────────────
 
     private var mouseDownOrigin: NSPoint = .zero
+    private var didDrag = false
 
     override func mouseDown(with event: NSEvent) {
         mouseDownOrigin = NSEvent.mouseLocation
-        super.mouseDown(with: event)
+        didDrag = false
+
+        // In all modes: allow drag by tracking mouse movement
+        // The window will move with the cursor
+        guard let w = self.window else { return }
+        let origFrame = w.frame
+
+        while true {
+            guard let next = w.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) else { break }
+            if next.type == .leftMouseUp {
+                // Deliver the mouseUp
+                mouseUp(with: next)
+                return
+            }
+            // Dragging
+            let current = NSEvent.mouseLocation
+            let dx = current.x - mouseDownOrigin.x
+            let dy = current.y - mouseDownOrigin.y
+            if dx * dx + dy * dy > 9 { didDrag = true }
+            if didDrag {
+                w.setFrameOrigin(NSPoint(x: origFrame.origin.x + dx, y: origFrame.origin.y + dy))
+            }
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard !transcribing else { return }
-        let now = NSEvent.mouseLocation
-        let dx = now.x - mouseDownOrigin.x, dy = now.y - mouseDownOrigin.y
-        guard dx * dx + dy * dy < 16 else { return }
+        guard !didDrag else { return }
 
         let p = convert(event.locationInWindow, from: nil)
         switch mode {
-        case .idle:      startRec()
-        case .recording: stopRec()
-        case .done:
+        case .idle:
+            startRec()
+        case .recording:
+            stopRec()
+        case .transcribing:
+            cancelTranscription()
+        case .result:
             if copyBtn.frame.contains(p)         { doCopy() }
             else if xBtn.frame.contains(p)       { doClose() }
-            else if earIcon.frame.contains(p)    { reset(); startRec() } // click lips → re-record
-            else if scrollView.frame.contains(p) { super.mouseUp(with: event) }
+            else if earIcon.frame.contains(p)    { resetQuick(); startRec() }
+            else if scrollView.frame.contains(p) {
+                // Click into text = cancel auto-dismiss, enter edit mode
+                editing = true
+                autoDismiss?.invalidate()
+                autoDismiss = nil
+                super.mouseUp(with: event)
+            }
+        case .empty, .error:
+            resetWithZip()
         }
     }
 
@@ -749,13 +713,16 @@ class PillView: NSView {
     override var acceptsFirstResponder: Bool { true }
 
     override func keyDown(with event: NSEvent) {
-        guard !transcribing else { return }
         switch event.keyCode {
-        case 49, 36:
-            if mode == .idle { startRec() } else if mode == .recording { stopRec() }
-        case 8 where event.modifierFlags.contains(.command):
-            if mode == .done { doCopy() }
-        case 53: doClose()
+        case 49, 36: // space, return
+            if mode == .idle { startRec() }
+            else if mode == .recording { stopRec() }
+            else if mode == .transcribing { cancelTranscription() }
+        case 8 where event.modifierFlags.contains(.command): // cmd+c
+            if mode == .result { doCopy() }
+        case 53: // esc
+            if mode == .transcribing { cancelTranscription() }
+            else { doClose() }
         default: super.keyDown(with: event)
         }
     }
@@ -763,8 +730,18 @@ class PillView: NSView {
     // ── Actions ─────────────────────────────────────────────────
 
     private func startRec() {
+        // Minimum viable check
+        guard FileManager.default.fileExists(atPath: WHISPER_CLI) else {
+            showError("whisper-cli not found")
+            return
+        }
+        guard FileManager.default.fileExists(atPath: WHISPER_MODEL) else {
+            showError("whisper model not found")
+            return
+        }
+
         recStart = Date()
-        captureStart()
+        guard captureStart() else { return }
         mode = .recording
         applyLayout(animate: true)
         startTick()
@@ -773,30 +750,88 @@ class PillView: NSView {
     private func stopRec() {
         captureStop()
         tick?.invalidate()
-        transcribing = true
 
-        earIcon.image = drawPunkEar(size: 128)
-        earIcon.alphaValue = 0.3
-        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-        spin.toValue = Double.pi * 2; spin.duration = 0.6; spin.repeatCount = .infinity
-        ring.strokeColor = NSColor.white.withAlphaComponent(0.2).cgColor
-        ring.opacity = 0.5; ring.add(spin, forKey: "spin")
+        // Check minimum duration
+        if let start = recStart, Date().timeIntervalSince(start) < 0.5 {
+            showEmpty("Too short")
+            return
+        }
+
+        mode = .transcribing
+        statusLabel.stringValue = "PROCESSING"
+        earIcon.alphaValue = 0.6
+        applyLayout(animate: true)
+
+        // Transcription timeout
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.whisperProcess?.terminate()
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: timeout)
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self, let url = self.tempURL else { return }
+            // Close the audio file on this thread to finalize WAV header
+            autoreleasepool { self.audioFile = nil }
             let txt = self.whisper(url)
+            timeout.cancel()
             try? FileManager.default.removeItem(at: url)
             self.tempURL = nil
             DispatchQueue.main.async {
-                self.ring.removeAnimation(forKey: "spin")
-                self.ring.strokeColor = punkPink.cgColor
                 self.earIcon.alphaValue = 1
-                self.transcribing = false
-                if !txt.isEmpty { self.textView.string = txt }
-                self.mode = .done
-                self.applyLayout(animate: true)
-                self.window?.makeFirstResponder(self)
+                guard self.mode == .transcribing else { return } // cancelled
+
+                if txt.isEmpty {
+                    self.showEmpty("Nothing heard")
+                } else {
+                    self.textView.string = txt
+                    // Auto-copy to clipboard
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(txt, forType: .string)
+                    self.copyLabel.attributedStringValue = self.styledCopy("COPIED", alpha: 0.9, kern: 3.5)
+                    self.mode = .result
+                    self.applyLayout(animate: true)
+                    self.flashConfirm()
+                    self.window?.makeFirstResponder(self)
+                    // Auto-dismiss after 2s unless user edits
+                    self.editing = false
+                    self.autoDismiss?.invalidate()
+                    self.autoDismiss = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: false) { [weak self] _ in
+                        guard let self, !self.editing else { return }
+                        self.resetWithZip()
+                    }
+                }
             }
+        }
+    }
+
+    private func cancelTranscription() {
+        whisperProcess?.terminate()
+        whisperProcess = nil
+        if let url = tempURL {
+            try? FileManager.default.removeItem(at: url)
+            tempURL = nil
+        }
+        earIcon.alphaValue = 1
+        resetWithZip()
+    }
+
+    private func showEmpty(_ msg: String) {
+        mode = .empty
+        statusLabel.stringValue = msg
+        applyLayout(animate: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self, self.mode == .empty else { return }
+            self.resetWithZip()
+        }
+    }
+
+    private func showError(_ msg: String) {
+        mode = .error
+        statusLabel.stringValue = msg
+        applyLayout(animate: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            guard let self, self.mode == .error else { return }
+            self.resetWithZip()
         }
     }
 
@@ -807,23 +842,44 @@ class PillView: NSView {
         NSPasteboard.general.setString(t, forType: .string)
         copyLabel.attributedStringValue = styledCopy("COPIED", alpha: 0.9, kern: 3.5)
         copyBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.15).cgColor
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.reset() }
+        flashConfirm()
+        autoDismiss?.invalidate()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.resetWithZip() }
     }
 
     private func doClose() {
+        autoDismiss?.invalidate(); autoDismiss = nil
         if mode == .recording { captureStop(); tick?.invalidate() }
-        reset()
+        resetWithZip()
     }
 
-    private func reset() {
+    private func resetWithZip() {
+        autoDismiss?.invalidate(); autoDismiss = nil
+        editing = false
         textView.string = ""
         recStart = nil
         tick?.invalidate()
         timerLabel.stringValue = ""
+        statusLabel.stringValue = ""
         copyLabel.attributedStringValue = styledCopy("COPY", alpha: 0.55)
         copyBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
         mode = .idle
         applyLayout(animate: true)
+        animateZip()
+    }
+
+    private func resetQuick() {
+        autoDismiss?.invalidate(); autoDismiss = nil
+        editing = false
+        textView.string = ""
+        recStart = nil
+        tick?.invalidate()
+        timerLabel.stringValue = ""
+        statusLabel.stringValue = ""
+        copyLabel.attributedStringValue = styledCopy("COPY", alpha: 0.55)
+        copyBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
+        mode = .idle
+        applyLayout(animate: false)
     }
 
     // ── Timer ───────────────────────────────────────────────────
@@ -834,30 +890,59 @@ class PillView: NSView {
             guard let self, let s = self.recStart else { return }
             let e = Date().timeIntervalSince(s)
             self.timerLabel.stringValue = String(format: "%d:%02d", Int(e) / 60, Int(e) % 60)
+            // Warning at 9 minutes
+            if e >= 540 {
+                self.timerLabel.textColor = punkPink.withAlphaComponent(0.8)
+            }
             if e >= 600 { self.stopRec() }
         }
     }
 
     // ── Audio ───────────────────────────────────────────────────
 
-    private func captureStart() {
+    @discardableResult
+    private func captureStart() -> Bool {
+        // Fresh engine each session — avoids stale state after stop
+        activeEngine = AVAudioEngine()
+        guard let eng = activeEngine else { return false }
+
         let url = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("vw_\(ProcessInfo.processInfo.globallyUniqueString).wav")
         tempURL = url
-        let node = engine.inputNode
+        let node = eng.inputNode
         let fmt = node.outputFormat(forBus: 0)
-        do { audioFile = try AVAudioFile(forWriting: url, settings: fmt.settings) } catch { return }
-        node.installTap(onBus: 0, bufferSize: 4096, format: fmt) { [weak self] b, _ in
-            try? self?.audioFile?.write(from: b)
+
+        // Write native hardware format — whisper resamples internally
+        do {
+            audioFile = try AVAudioFile(forWriting: url, settings: fmt.settings)
+        } catch {
+            showError("Mic unavailable")
+            return false
         }
-        engine.prepare()
-        do { try engine.start() } catch {}
+
+        node.installTap(onBus: 0, bufferSize: 4096, format: fmt) { [weak self] buffer, _ in
+            try? self?.audioFile?.write(from: buffer)
+        }
+
+        eng.prepare()
+        do {
+            try eng.start()
+            return true
+        } catch {
+            node.removeTap(onBus: 0)
+            audioFile = nil
+            showError("Mic unavailable")
+            return false
+        }
     }
 
     private func captureStop() {
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        audioFile = nil
+        guard let eng = activeEngine else { return }
+        eng.inputNode.removeTap(onBus: 0)
+        eng.stop()
+        // Don't nil audioFile here — pass it to background thread for proper close
+        activeEngine = nil
+        timerLabel.textColor = NSColor.white.withAlphaComponent(0.65)
     }
 
     private func whisper(_ url: URL) -> String {
@@ -866,8 +951,12 @@ class PillView: NSView {
         p.arguments = ["-m", WHISPER_MODEL, "-f", url.path, "-l", "en", "-t", "4", "--no-timestamps", "-np"]
         let pipe = Pipe()
         p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
-        do { try p.run(); p.waitUntilExit() } catch { return "" }
-        return (String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+        whisperProcess = p
+        do { try p.run() } catch { return "" }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile() // read BEFORE wait
+        p.waitUntilExit()
+        whisperProcess = nil
+        return (String(data: data, encoding: .utf8) ?? "")
             .replacingOccurrences(of: "[BLANK_AUDIO]", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }

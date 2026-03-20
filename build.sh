@@ -22,21 +22,18 @@ swiftc VoiceWidget.swift \
 echo ":: bundling plist"
 cp Info.plist "$CONTENTS/"
 
-echo ":: bundling whisper"
-WHISPER_BIN="/opt/homebrew/Cellar/whisper-cpp/1.8.4/bin/whisper-cli"
+echo ":: bundling icons"
+cp lips.png "$RESOURCES/lips.png"
+cp x_overlay.png "$RESOURCES/x_overlay.png"
+cp ear.png "$RESOURCES/ear.png"
+
+echo ":: whisper model"
 MODEL="$HOME/.local/share/whisper-models/ggml-base.en.bin"
-
-if [ -f "$WHISPER_BIN" ]; then
-    cp "$WHISPER_BIN" "$RESOURCES/whisper-cli"
-    chmod +x "$RESOURCES/whisper-cli"
-else
-    echo "   !! whisper-cli not found at $WHISPER_BIN — skipping (will use homebrew at runtime)"
-fi
-
+# whisper-cli uses homebrew at runtime (bundling breaks @rpath for libwhisper)
 if [ -f "$MODEL" ]; then
     cp "$MODEL" "$RESOURCES/ggml-base.en.bin"
 else
-    echo "   !! model not found at $MODEL — skipping (will use ~/.local path at runtime)"
+    echo "   !! model not found at $MODEL — will use ~/.local path at runtime"
 fi
 
 echo ":: signing (ad-hoc)"
